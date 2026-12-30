@@ -1,0 +1,14 @@
+.DS_Store
+.build/
+.blood/
+__pycache__/
+*.py[cod]
+target/
+
+# Local settings and secrets stay out of source and release archives.
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*

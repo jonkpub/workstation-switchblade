@@ -1,0 +1,50 @@
+#!/bin/zsh -f
+# Optional native launcher. Never invoke a downloaded installer or replace an app.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+cd "${0:A:h:h}"
+[[ $# == 0 || ( $# == 1 && $1 == (--preview|--apply) ) ]] || exit 2
+[[ "$HOME" == /* && "$HOME" != / && -d $HOME && ${HOME:A} == "$HOME" ]] || exit 1
+case "$(uname -sm)" in
+  'Darwin arm64') target="$HOME/Applications/Switchblade.app" ;;
+  'Linux x86_64') target="$HOME/.local/bin/switchblade" ;;
+  *) print -u2 'Build the launcher locally on ARM64 Linux. See docs/arm64.md.'; exit 1 ;;
+esac
+print -r -- "Install the matching stable launcher at $target"
+[[ ! -e $target && ! -L $target && ${target:h:A} == ${target:h} ]] ||
+  { print -u2 'Refusing an occupied or redirected destination.'; exit 1; }
+if [[ ${1:-} != --apply ]]; then
+  print 'Preview only. Build the extension, then run bin/install-launcher --apply.'
+  exit 0
+fi
+[[ -d .build && ! -L .build && -f .build/switchblade-sdk && ! -L .build/switchblade-sdk ]] ||
+  { print -u2 'Run bin/build-switchblade first.'; exit 1; }
+source bin/switchblade-release.zsh
+[[ -f .build/switchblade-template.wasm && ! -L .build/switchblade-template.wasm ]] || exit 1
+receipt=$(<.build/switchblade-sdk)
+[[ $receipt =~ '^v[0-9]+\.[0-9]+\.[0-9]+ [0-9a-f]{40} [0-9a-f]{64}$' &&
+   ${receipt##* } == $(switchblade_sha256 .build/switchblade-template.wasm) ]] ||
+  { print -u2 'Invalid SDK receipt. Rebuild the extension.'; exit 1; }
+mkdir -p -- "${target:h}"
+stage=$(mktemp -d "${target:h}/.switchblade.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+tag=$(switchblade_latest "$stage/release.json")
+unset GH_TOKEN GITHUB_TOKEN
+[[ $(<.build/switchblade-sdk) == "$tag "* ]] ||
+  { print -u2 'Release changed. Run bin/build-switchblade and retry.'; exit 1; }
+if [[ $target == *.app ]]; then
+  switchblade_download anomalyco/switchblade "$tag" "Switchblade-${tag#v}-macos-arm64.zip" "$stage/release.json" "$stage/archive"
+  ditto -x -k "$stage/archive" "$stage/unpacked"
+  app="$stage/unpacked/Switchblade.app"
+  [[ -d $app && ! -L $app && -x "$app/Contents/MacOS/switchblade" ]]
+  codesign --verify --deep --strict "$app"
+  [[ ! -e $target && ! -L $target ]]
+  mv -n "$app" "$target"
+  [[ ! -e $app ]]
+else
+  switchblade_download anomalyco/switchblade "$tag" "switchblade-${tag#v}-linux-x64" "$stage/release.json" "$stage/archive"
+  chmod 755 "$stage/archive"
+  ln -T "$stage/archive" "$target"
+fi
+print -r -- "Installed Switchblade $tag at $target"
