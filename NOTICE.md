@@ -4,7 +4,7 @@ The extension and adapters originated in [jonkpub/dotfiles](https://github.com/j
 
 The build fetches [Switchblade](https://github.com/anomalyco/switchblade), its SDK and the SDK's compiler. The SDK code linked into the verified build includes the following license. Keep the licenses from the actual SDK, Blood toolchain and platform dependencies with redistributed binaries. ARM64 builds also use [wgpu-native](https://github.com/gfx-rs/wgpu-native). No compiled host or paired module is distributed here.
 
-## Switchblade v0.1.21
+## Switchblade v0.1.22
 
 MIT License
 

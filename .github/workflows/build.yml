@@ -1,13 +1,51 @@
 name: Switchblade extension
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: extension-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.select.outputs.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        run: |
+          # Exercise portable plugin-only PRs once. Check the native tooling
+          # on both hosts for all other changes and every integration build.
+          matrix='["ubuntu-24.04","macos-15"]'
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+             git diff --no-renames -z --name-only HEAD^1 HEAD >"$RUNNER_TEMP/changed" &&
+             [[ -s $RUNNER_TEMP/changed ]]; then
+            matrix='[]'
+            while IFS= read -r -d '' path; do
+              case $path in
+                README.md|NOTICE.md|LICENSE|docs/*.md) ;;
+                plugin/*.blood|plugin/switchblade.toml) matrix='["ubuntu-24.04"]' ;;
+                *) matrix='["ubuntu-24.04","macos-15"]'; break ;;
+              esac
+            done <"$RUNNER_TEMP/changed"
+          fi
+          echo "os=$matrix" >>"$GITHUB_OUTPUT"
   build:
+    needs: targets
+    if: needs.targets.outputs.os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.targets.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -28,10 +66,25 @@ jobs:
         run: |
           zsh tests/switchblade-release-test.zsh
           zsh tests/launcher-test.zsh
+          zsh tests/incremental-test.zsh
+          python3 -I tests/test_sdk_batches.py
       - name: Build and test against the current stable SDK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bin/build-switchblade
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bin/build-switchblade --export "$(cd "$RUNNER_TEMP" && pwd -P)/unpaired"
+            (cd "$RUNNER_TEMP/unpaired" && sha256sum -c SHA256SUMS)
+          else
+            bin/build-switchblade
+          fi
           python3 -I tests/template.py
           git diff --exit-code
+      - name: Retain the verified portable template
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: workstation-switchblade-unpaired
+          path: ${{ runner.temp }}/unpaired/
+          if-no-files-found: error
+          retention-days: 14

@@ -17,6 +17,20 @@ switchblade_latest() {
   ' "$1"
 }
 
+# An annotated tag has a tag object and a peeled commit. Always bind the
+# selected release to its commit, including when installing from an export.
+switchblade_revision() {
+  local tag=$1 repo=https://github.com/anomalyco/switchblade.git
+  git ls-remote --exit-code "$repo" "refs/tags/$tag" "refs/tags/$tag^{}" |
+    awk -v ref="refs/tags/$tag" '
+      $2 == ref { base=$1; count++ }
+      $2 == ref "^{}" { peeled=$1; annotated++ }
+      END {
+        if (count != 1 || annotated > 1) exit 1
+        print annotated ? peeled : base
+      }'
+}
+
 switchblade_sha256() {
   # Arch ships Digest::SHA with Perl but packages the shasum CLI separately.
   perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(\*STDIN)->hexdigest' < "$1"
