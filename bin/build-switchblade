@@ -1,45 +1,113 @@
 #!/bin/zsh -f
-# Build a static guest template; the resident transport remains held.
+# Build the portable extension separately from its optional ARM64 host.
 emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
 cd "${0:A:h:h}"
+mode=--plugin fresh=no selected= destination=
+usage() { print 'Usage: build-switchblade [--plugin|--linux-arm64] [--force] [--export ABSOLUTE_NEW_DIR]'; }
+while (( $# )); do
+  case $1 in
+    --plugin|--linux-arm64) [[ -z $selected ]] || exit 2; selected=yes; mode=$1 ;;
+    --force) fresh=yes ;;
+    --export)
+      [[ -z $destination && $# -gt 1 && $2 == /* && ! -e $2 && ! -L $2 && ${2:A} == "$2" ]] ||
+        { usage >&2; exit 2; }
+      destination=$2; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+if [[ $mode == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64) ]]; then
+  print -u2 'Build the Linux ARM64 launcher inside ARM64 Linux.'
+  exit 1
+fi
+if [[ ${SWITCHBLADE_RUN_TESTS:-} == batch && ${SWITCHBLADE_TEST_BATCH_SIZE:-4} != [1-4] ]]; then
+  print -u2 'Set SWITCHBLADE_TEST_BATCH_SIZE to 1, 2, 3 or 4.'; exit 2
+fi
 [[ ! -L .build ]] || exit 1
 mkdir -p .build
+[[ -O .build && ! -L .build/switchblade.lock &&
+   ( ! -e .build/switchblade.lock || ( -O .build/switchblade.lock && -f .build/switchblade.lock ) ) ]] || exit 1
+zmodload zsh/stat
+typeset -A info
+zstat -H info .build
+(( (info[mode] & 8#22) == 0 )) || { print -u2 'Unsafe build directory.'; exit 1; }
+zmodload zsh/system
+: >> .build/switchblade.lock
+zsystem flock -t 0 -f lockfd .build/switchblade.lock ||
+  { print -u2 'Another Switchblade build is running.'; exit 1; }
+for f in switchblade-{template.wasm,sdk,plugin.inputs,tests.inputs,linux-arm64,linux-arm64.inputs} switchblade.toml sdk.pack{,.commit}; do
+  [[ ! -L .build/$f && ( ! -e .build/$f || ( -f .build/$f && -O .build/$f ) ) ]] ||
+    { print -u2 "Unsafe build output: .build/$f"; exit 1; }
+  if [[ -e .build/$f ]]; then
+    zstat -H info ".build/$f"
+    (( (info[mode] & 8#7022) == 0 )) || { print -u2 "Unsafe permissions: .build/$f"; exit 1; }
+  fi
+done
 stage="$(mktemp -d "$PWD/.build/switchblade.XXXXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
+source bin/switchblade-release.zsh
+source bin/switchblade-cache.zsh
+tag="$(switchblade_latest "$stage/release.json")" || exit 1
+unset GH_TOKEN GITHUB_TOKEN SWITCHBLADE_BLOOD BLOOD_STD_STORE
+export GIT_NO_REPLACE_OBJECTS=1
+url=https://github.com/anomalyco/switchblade.git
+sdk="$stage/sdk"
+revision=$(switchblade_revision "$tag") || exit 1
+[[ $revision =~ '^[a-f0-9]{40}$' ]] || exit 1
+print "Building Switchblade $tag ($mode)"
+# CI, an explicit SDK override, or an SDK regression request always rebuilds.
+if [[ -n ${SWITCHBLADE_SDK:-} || ${SWITCHBLADE_RUN_TESTS:-} == (1|batch) ||
+      ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then fresh=yes; fi
 if ! command -v wasm-ld >/dev/null; then
   for linker in "$PWD"/.build/runtime/rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/wasm-ld(N); do
     export PATH="${linker:h}:$PATH"
     break
   done
 fi
-command -v wasm-ld >/dev/null || { print -u2 'Switchblade needs wasm-ld (LLVM LLD) to build.'; exit 1; }
-source bin/switchblade-release.zsh
-mode="${1:---plugin}"
-[[ $# -le 1 && "$mode" == (--plugin|--linux-arm64) ]] || exit 2
-if [[ "$mode" == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64) ]]; then
-  print -u2 'Build the Linux ARM64 launcher inside ARM64 Linux.'
-  exit 1
+compiler=$(switchblade_tools "${BLOOD_CC:-clang}" "${CC:-cc}")
+base_key=$(switchblade_key "$tag $revision $(uname -sm) $compiler" \
+  bin/build-switchblade bin/switchblade-{cache,release}.zsh) || exit 1
+setopt extendedglob
+module_key="$base_key $(switchblade_tools wasm-ld)"
+plugin_key=$(switchblade_key "$module_key" plugin/*.blood~plugin/*_tests.blood) || exit 1
+tests_key=$(switchblade_key "$base_key" plugin/*.blood) || exit 1
+plugin=yes checks=yes launcher=no
+wasm=.build/switchblade-template.wasm
+host=.build/switchblade-linux-arm64
+if [[ $fresh == no && -f .build/switchblade-sdk ]] &&
+   switchblade_current "$wasm" "$plugin_key" .build/switchblade-plugin.inputs &&
+   [[ $(<.build/switchblade-sdk) == "$tag $revision $(switchblade_sha256 "$wasm")" ]]; then
+  print 'Extension current'
+  plugin=no
+  if [[ -f .build/switchblade-tests.inputs && $(<.build/switchblade-tests.inputs) == "$tests_key" ]]; then
+    checks=no
+  fi
 fi
-tag="$(switchblade_latest "$stage/release.json")"
-# Keep release discovery credentials out of the upstream build.
-unset GH_TOKEN GITHUB_TOKEN
-print "Building Switchblade $tag ($mode)"
-url=https://github.com/anomalyco/switchblade.git
-sdk="$stage/sdk"
-git clone -q --depth 1 --branch "$tag" "${SWITCHBLADE_SDK:-$url}" "$sdk"
-revision="$(git -C "$sdk" rev-parse HEAD)"
-expected="$(git ls-remote --exit-code "$url" "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }')"
-[[ "$revision" == "$expected" ]] || { print -u2 'Switchblade release revision mismatch.'; exit 1; }
-unset SWITCHBLADE_BLOOD BLOOD_STD_STORE
-bash "$sdk/scripts/install-toolchain.sh"
-if [[ "$mode" == --linux-arm64 ]]; then
+if [[ $mode == --linux-arm64 ]]; then
+  if [[ $fresh == no && -x $host ]] &&
+     switchblade_current "$host" "$base_key" "$host.inputs"; then
+    print 'ARM64 launcher current'
+  else
+    launcher=yes
+  fi
+fi
+if [[ $checks == yes || $launcher == yes ]]; then
+  switchblade_sdk || { print -u2 'SDK verification failed. Check the release and retry with --force.'; exit 1; }
+  # Use only the SDK's resolution of a SHA-256-checked shared Blood installation.
+  # When unavailable, its own installer verifies the release archive.
+  if ! bash -eu -c 'ROOT=$1; source "$ROOT/scripts/toolchain.sh"; [[ -x $BLOOD ]] && ensure_std_store' _ "$sdk"; then
+    switchblade_compiler || { print -u2 'SDK compiler verification failed. Check the cache or retry with --force.'; exit 1; }
+  fi
+fi
+if [[ $launcher == yes ]]; then
   # Follow the SDK's graphics ABI. Stop if the upstream workflow changes.
   gpu="$(perl -ne 'if (m{gfx-rs/wgpu-native/releases/download/(v[0-9.]+)/wgpu-linux-x86_64-release[.]zip}) {print $1; exit}' "$sdk/.github/workflows/release.yml")"
   [[ -n "$gpu" ]] || { print -u2 'Check the upstream Linux wgpu dependency.'; exit 1; }
-  switchblade_metadata gfx-rs/wgpu-native "tags/$gpu" > "$stage/gpu.json"
-  switchblade_download gfx-rs/wgpu-native "$gpu" wgpu-linux-aarch64-release.zip "$stage/gpu.json" "$stage/wgpu.zip"
+  switchblade_metadata gfx-rs/wgpu-native "tags/$gpu" > "$stage/gpu.json" || exit 1
+  switchblade_download gfx-rs/wgpu-native "$gpu" wgpu-linux-aarch64-release.zip "$stage/gpu.json" "$stage/wgpu.zip" || exit 1
   unzip -qo "$stage/wgpu.zip" -d "$stage/wgpu"
   # Keep the simulated manifests, signed payloads and expected target in sync.
   switchblade_arm_target "$sdk" || { print -u2 'Check the upstream Linux target generator and updater fixtures.'; exit 1; }
@@ -64,63 +132,97 @@ XML
   [[ "$("$sdk/.build/switchblade" --version)" == "switchblade ${tag#v} (local)" ]] ||
     { print -u2 'The built ARM64 launcher does not match the selected stable release.'; exit 1; }
   if [[ "${SWITCHBLADE_RUN_TESTS:-}" == batch ]]; then
-    # A live ISO stores both the object cache and the compiler database in
-    # RAM. Discard each batch's private copies without touching user caches.
-    (cd "$sdk" && bash -eu <<'BASH'
+    # Live images keep temporary files in RAM. Isolate and discard each
+    # group's compiler store; ask Blood for actual tests before batching.
+    runner="$PWD/lib/sdk_tests.py"
+    (cd "$sdk" && bash -eu -s "$runner" <<'BASH'
 ROOT=$PWD
 source scripts/toolchain.sh
 ensure_std_store
+export LC_ALL=C
 mapfile -t tests < <(find src -name '*_tests.blood' -type f | sort)
 tests+=(libs/ui{,_*}/*_tests.blood libs/plugin{,-*}/*_tests.blood)
-for ((i=0; i<${#tests[@]}; i+=4)); do
-  (
-    batch=$(mktemp -d "${TMPDIR:-/tmp}/switchblade-tests.XXXXXXXX")
-    trap 'rm -rf -- "$batch"' EXIT
-    printf 'SDK tests: starting at file %d of %d\n' "$((i+1))" "${#tests[@]}"
-    BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 BLOOD_CACHE_DIR="$batch/cache" \
-      "$BLOOD" --db "$batch/store" test "${tests[@]:i:4}"
-  )
-done
+python3 -I "$1" "$BLOOD" "${tests[@]}"
 bash scripts/test-linux-host.sh
 BASH
     )
   fi
 fi
-mkdir "$stage/guest"
-cp plugin/*.blood "$stage/guest/"
-# Exercise the actual SDK view types with the same compiler and standard
-# library as the WASM build. Keep the project compiler and stores separate.
-mkdir -p "$stage/check/libs"
-cp -R "$sdk/libs/plugin" "$stage/check/libs/"
-cp -R "$stage/guest" "$stage/check/"
-rm "$stage/guest/"*_tests.blood
-(cd "$stage/check" && bash -eu -s "$sdk" <<'BASH'
+if [[ $checks == yes ]]; then
+  mkdir "$stage/guest"
+  cp plugin/*.blood "$stage/guest/"
+  # Test sources stay out of the WASM build.
+  mkdir -p "$stage/check/libs"
+  cp -R "$sdk/libs/plugin" "$stage/check/libs/"
+  cp -R "$stage/guest" "$stage/check/"
+  rm "$stage/guest/"*_tests.blood
+  (cd "$stage/check" && bash -eu -s "$sdk" <<'BASH'
 ROOT=$1
 source "$ROOT/scripts/toolchain.sh"
 ensure_std_store
 printf 'Workspace {\n    members: ["libs/plugin", "guest"]\n}\n' >workspace.blood
 "$BLOOD" --db .blood/store check
 "$BLOOD" --db .blood/store lint guest
-BLOOD_NO_VERDICT_CACHE=1 "$BLOOD" --db .blood/store test guest/panels_tests.blood
+BLOOD_NO_VERDICT_CACHE=1 "$BLOOD" --db .blood/store test guest/*_tests.blood
 BASH
-)
-bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
-# Match the installed launcher to this build (including future stable tags).
-# A failed build must never bless a different or stale template.
-if LC_ALL=C grep -aFq -e 'DOTFILES_LOCAL_KEY_V1' -e '127.0.0.1:47651' "$stage/guest/plugin.wasm"; then
-  print -u2 'Legacy transport marker in guest; refuse publication.'
-  exit 1
+  )
+  if [[ $plugin == yes ]]; then
+    command -v wasm-ld >/dev/null || { print -u2 'Switchblade needs wasm-ld (LLVM LLD) to build.'; exit 1; }
+    bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
+    digest=$(switchblade_sha256 "$stage/guest/plugin.wasm")
+    [[ ${#digest} == 64 ]]
+    printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"
+    print -r -- "$plugin_key $digest" > "$stage/inputs"
+  fi
+  [[ $tests_key == "$(switchblade_key "$base_key" plugin/*.blood)" ]] ||
+    { print -u2 'Extension changed while building. Retry.'; exit 1; }
+  print -r -- "$tests_key" > "$stage/tests"
 fi
-digest=$(switchblade_sha256 "$stage/guest/plugin.wasm")
-[[ ${#digest} == 64 ]]
-printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"
-[[ ! -d .build/switchblade-template.wasm && ! -d .build/switchblade-sdk ]]
-[[ ! -d .build/switchblade.toml ]]
+
+# Verify the candidate before replacing any previously usable output.
+[[ -f plugin/switchblade.toml && ! -L plugin/switchblade.toml ]] || exit 1
+candidate=$wasm
+receipt=.build/switchblade-sdk
+if [[ $plugin == yes ]]; then
+  candidate=$stage/guest/plugin.wasm
+  receipt=$stage/sdk-version
+fi
 cp plugin/switchblade.toml "$stage/manifest"
-mv "$stage/manifest" .build/switchblade.toml
-mv "$stage/guest/plugin.wasm" .build/switchblade-template.wasm
-mv "$stage/sdk-version" .build/switchblade-sdk
-if [[ "$mode" == --linux-arm64 ]]; then
-  mv "$sdk/.build/switchblade" .build/switchblade-linux-arm64
-  print "Built .build/switchblade-linux-arm64 from $tag ($revision)"
+python3 -I lib/template.py --candidate "$receipt" "$candidate" "$stage/manifest"
+if ! cmp -s "$stage/manifest" .build/switchblade.toml; then
+  mv "$stage/manifest" .build/switchblade.toml
+fi
+if [[ $plugin == yes ]]; then
+  mv "$stage/guest/plugin.wasm" "$wasm"
+  mv "$stage/sdk-version" .build/switchblade-sdk
+  mv "$stage/inputs" .build/switchblade-plugin.inputs
+fi
+if [[ $checks == yes ]]; then mv "$stage/tests" .build/switchblade-tests.inputs; fi
+if [[ $launcher == yes ]]; then
+  hash=$(switchblade_sha256 "$sdk/.build/switchblade")
+  print -r -- "$base_key $hash" > "$stage/host-inputs"
+  mv "$sdk/.build/switchblade" "$host"
+  mv "$stage/host-inputs" "$host.inputs"
+  print "Built $host from $tag ($revision)"
+elif [[ $mode == --plugin && -e $host ]] && ! switchblade_current "$host" "$base_key" "$host.inputs"; then
+  print -u2 'Check the existing ARM64 launcher version before pairing. Run --linux-arm64 for a matching build.'
+fi
+if [[ -n $destination ]]; then
+  python3 -I lib/template.py --export "$destination"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    # CI always has a verified fresh SDK. Include the linked components'
+    # notices without ever uploading the build directory or compiler.
+    bash -eu -s "$sdk" "$destination/licenses" <<'BASH'
+ROOT=$1
+source "$ROOT/scripts/toolchain.sh"
+mkdir "$2"
+for input in LICENSE NOTICE.md "$ROOT/LICENSE" "$(dirname "$BLOOD")"/{LICENSE,UNICODE-LICENSE.txt}; do
+  [[ -f $input && ! -L $input ]] || exit 1
+done
+cp LICENSE NOTICE.md "$2/"
+cp "$ROOT/LICENSE" "$2/Switchblade"
+cp "$(dirname "$BLOOD")/LICENSE" "$2/Blood"
+cp "$(dirname "$BLOOD")/UNICODE-LICENSE.txt" "$2/"
+BASH
+  fi
 fi

@@ -41,10 +41,22 @@ case "$*" in
   *) exit 3 ;;
 esac
 SH
+cat > "$HOME/git" <<'SH'
+#!/bin/sh
+set -eu
+test "$1" = ls-remote
+test "$4" = refs/tags/v9.8.7
+printf '%040d\t%s\n' 1 "$4"
+printf '%s\t%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$5"
+SH
+chmod 700 "$HOME/git"
 rm "$HOME/.local/bin/switchblade"
 if "$fixture/bin/install-launcher" --apply 2>/dev/null; then exit 1; fi
 [[ ! -e "$HOME/.local/bin/switchblade" ]]
 print -rn abc > "$fixture/.build/switchblade-template.wasm"
+print "v9.8.7 ${(l:40::c:)${:-c}} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" >"$fixture/.build/switchblade-sdk"
+if "$fixture/bin/install-launcher" --apply; then exit 1; fi
+[[ ! -e "$HOME/.local/bin/switchblade" ]]
 print "v9.8.7 ${(l:40::a:)${:-a}} ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" > "$fixture/.build/switchblade-sdk"
 "$fixture/bin/install-launcher" --apply
 [[ -x $HOME/.local/bin/switchblade && $(<"$HOME/.local/bin/switchblade") == abc ]]

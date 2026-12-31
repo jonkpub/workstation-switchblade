@@ -6,7 +6,7 @@ without a launcher. Apple Silicon macOS and ARM64 Linux use different binaries.
 
 ## Build Switchblade on ARM64 Linux
 
-Start in your `workstation-switchblade` checkout. Each fresh build resolves
+Start in your `workstation-switchblade` checkout. Each build resolves
 the [latest stable Switchblade release](https://github.com/anomalyco/switchblade/releases/latest),
 checks out its tag, uses the SDK's Blood toolchain and verifies the matching
 ARM64 wgpu-native archive against GitHub's digest. Changed release metadata
@@ -19,18 +19,23 @@ bin/build-switchblade --linux-arm64
 ```
 
 Use the Vulkan driver for the installed GPU. The live guest used software
-Vulkan (`vulkan-swrast`). To run the SDK's Linux release tests as part of the
-build, use this command **instead** of the last line above:
+Vulkan (`vulkan-swrast`).
+
+For a full SDK regression on a live image, choose a small batch:
 
 ```bash
-SWITCHBLADE_RUN_TESTS=batch bin/build-switchblade --linux-arm64
+SWITCHBLADE_RUN_TESTS=batch SWITCHBLADE_TEST_BATCH_SIZE=2 bin/build-switchblade --linux-arm64
 ```
 
-Batch mode runs up to four SDK test files at a time with one compiler
-worker, followed by the native host tests. Each batch uses a fresh compiler
-store and object cache under `TMPDIR`, then removes both. This takes longer
-but limits memory use on a live ISO. Choose a writable scratch directory
-outside the checkout. A persistent build volume helps if space is tight.
+Batch mode asks Blood for the SDK test list and checks each result against
+it. Files containing only fixtures stay in the SDK and do not become empty
+test runs. Choose 1–4 files with tests per batch (default 4). Each group
+uses one compiler worker, a private store and a fresh object cache in
+`TMPDIR`. If the OS kills a worker, the unfinished group is split in half
+when possible. Native host tests follow. On a small guest choose a writable
+scratch volume outside the checkout and start with one or two files per
+batch. The SDK regression requests a fresh build; ordinary edits can use
+the cached launcher.
 
 The build adjusts the SDK target and updater fixtures for `linux-arm64`,
 removes display variables for clipboard tests and selects Noto Sans for
@@ -67,36 +72,32 @@ and `.build/switchblade-linux-arm64` are the same inode with
 and unlink only the active name. If either changed,
 inspect both before proceeding.
 
-
 ## Reuse a verified build
 
-The previously verified local package was `switchblade-0.1.21-linux-arm64.tar.gz`
-(SHA-256 `ff75b06c9d2d37147b6695cc30860d5dead1c78989c92ff53f936fd65841c5c2`).
-It used [Switchblade v0.1.21](https://github.com/anomalyco/switchblade/commit/c7be6a6791114dece2ce4ab4ad1a53af9ce95ba2),
-Blood 0.0.28, Clang 19.1.7 and wgpu-native v29.0.1.1 in an Omarchy 4.6.3
-ARM64 guest. It is an unsigned local-channel build with launcher, notices,
-installer and README. It requires glibc 2.43+ and the libraries in its README.
-Its ELF load segments have 64 KiB alignment. Check `getconf GNU_LIBC_VERSION`
-and `getconf PAGESIZE` and retest on your actual hardware.
+For a panel change on a machine with a matching launcher, [import a
+portable export](../README.md#copy-the-extension-to-another-machine).
+Use `bin/build-switchblade --linux-arm64` if you also need a native launcher.
+An unchanged launcher is verified and reused independently of panel edits.
 
-The original archive remains an unpublished draft in the source repository.
-Only maintainers with draft access can retrieve it. For everyone else, or
-once upstream stable advances, use the build above. In an empty directory:
+Reference build: `switchblade-0.1.22-linux-arm64.tar.gz` (SHA-256
+`9fc462ef138b0c85479de571eb405c25b5b8fbd0cf48c99e93eeb149cb808787`).
+This is an unsigned local archive of [Switchblade v0.1.22](https://github.com/anomalyco/switchblade/commit/05a12580bd83a700ac58c52e257238fc7b6af131),
+built on Omarchy 4.6.3 ARM64 with Blood 0.0.28, Clang 19.1.7 and
+wgpu-native v29.0.1.1. It requires glibc 2.43+ and the runtime libraries
+listed in its README. The ELF load segments have 64 KiB alignment; verify
+the actual device and graphics driver before relying on it.
 
+There is no public download for this reference archive. If you have a
+trusted copy, check the current release and archive in an empty directory.
+Use the fresh build above if the version changed or a check fails.
 
 ```bash
 (
   set -eu
   tag=$(gh api repos/anomalyco/switchblade/releases/latest --jq .tag_name)
-  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
   name="switchblade-${tag#v}-linux-arm64.tar.gz"
-  release="switchblade-$tag-linux-arm64"
-  gh release download "$release" --repo jonkpub/dotfiles -p "$name" -p "$name.sha256"
-  digest=$(gh release view "$release" --repo jonkpub/dotfiles --json assets \
-    --jq ".assets[] | select(.name == \"$name\") | .digest")
-  test "sha256:$(sha256sum "$name" | cut -d' ' -f1)" = "$digest"
-  test "$tag" = v0.1.21
-  echo "ff75b06c9d2d37147b6695cc30860d5dead1c78989c92ff53f936fd65841c5c2  $name" | sha256sum -c -
+  test "$name" = switchblade-0.1.22-linux-arm64.tar.gz
+  echo "9fc462ef138b0c85479de571eb405c25b5b8fbd0cf48c99e93eeb149cb808787  $name" | sha256sum -c -
   tar -xzf "$name"
   bash install.sh --check
 )
@@ -126,7 +127,6 @@ directory. This removes only the verified active link and keeps the versioned
 executable for reactivation with `--apply`. The installer refuses replacements,
 changed bytes, unsafe permissions and unexpected hard links. It does not
 change shortcuts, settings, the extension or the Blood service.
-
 
 ## Hardware checks
 
