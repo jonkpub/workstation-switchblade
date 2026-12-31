@@ -21,25 +21,15 @@ pub struct State {
     pub error: str = ""
 }
 
-priv fn api_request(path: str,write: bool,timeout: u32) -> plugin.HttpRequest {
-    plugin.HttpRequest {
-        method: if write { "POST" } else { "GET" },
-        url: "http://127.0.0.1:47651/v1/$path",
-        headers: [plugin.Header { name: "X-Workspace-Key", value: local_key() }],
-        timeout_ms: timeout,
-    }
-}
-
-priv fn cancel_results(mut s: State,keep_rows: bool = false) needs { plugin.Http } {
+priv fn cancel_results(mut s: State,keep_rows: bool = false) {
     clear_preview(mut s)
-    if s.pending is .Some(old) { plugin.Http.cancel(old) }
     s.pending = .None
     if keep_rows { return }
     s.data = ""
     s.app_offset = 0
 }
 
-priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http, plugin.Store } {
+priv fn request(mut s: State, path: str, write: bool) needs { plugin.Store } {
     if s.saving { return }
     cancel_results(mut s,write)
     s.error = ""
@@ -53,11 +43,12 @@ priv fn request(mut s: State, path: str, write: bool) needs { plugin.Http, plugi
         if path == "todos" { return }
         if path == "apps" && s.widget { return }
     }
-    let route = if path == "card-review" { "summary" } else { path.clone() }
-    match try plugin.Http.send(api_request(route,write,15000)) {
-        .Ok(id) => { s.pending = .Some(id); s.saving = write }
-        .Err(_) => s.error = "Check Dotfiles extension permissions",
-    }
+    // No authenticated host transport exists. Keep offline tasks only.
+    s.saving = false
+    s.pending = .None
+    s.data = ""
+    s.error = "Resident transport held: use local terminal or native Files."
+
 }
 
 // Switchblade retains the search field across views in one command.
@@ -67,14 +58,14 @@ priv fn panel_filter(s: State) -> plugin.FilterMode {
     if s.awaiting_filter_edit { .Plugin } else { .Host }
 }
 
-priv fn navigate(mut s: State,page: str) needs { plugin.Http, plugin.Store } {
+priv fn navigate(mut s: State,page: str) needs { plugin.Store } {
     if s.saving { return }
     s.awaiting_filter_edit = true
     s.dashboard_query = ""
     request(mut s,page,false)
 }
 
-pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, plugin.Store } {
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Store } {
     match ev {
         .Launch { trigger, .. } => {
             s.history = []
@@ -214,41 +205,13 @@ pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Notify, pl
                 request(mut s, "$id/$item_id", true)
             }
         }
-        .HttpDone { id, result } => {
-            if s.preview.pending == .Some(id) {
-                s.preview.pending = .None
-                s.preview.text = "Preview unavailable"
-                if result is .Ok(r) && r.status == 200 {
-                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
-                    if body.starts_with("Preview\t") && body.len() <= 488 { s.preview.text = body[8..body.len()].clone() }
-                }
-                return
-            }
-            if s.pending != .Some(id) { return }
+        .HttpDone { .. } => {
+            // A stale or forged callback can never supply a result or success.
             s.pending = .None
-            let saved = s.saving
             s.saving = false
-            match result {
-                .Ok(r) => {
-                    if r.status == 403 { s.error = "Pairing refused. Run workspace switchblade --apply."; return }
-                    if r.status != 200 { s.error = "Request failed (${r.status}). Refresh and check the current state before retrying."; return }
-                    let body = (try std.bytes.to_str(r.body)).ok() ?? ""
-                    if saved {
-                        plugin.Notify.toast(std.text.trim(body))
-                        if s.return_home { s.history = []; s.page = "files"; s.return_home = false }
-                        if s.page.starts_with("power-") { s.page = "power" }
-                        let page = s.page.clone()
-                        request(mut s, page, false)
-                    } else {
-                        s.data = body.clone()
-                        if s.page.starts_with("find-") || s.inline_search { show_preview(mut s,"",false) }
-                        // A reveal handoff is consumed once. Refresh and Back
-                        // return to Files without replaying another request.
-                        if s.page == "reveal" { s.page = "files" }
-                    }
-                }
-                .Err(_) => s.error = "Workspace offline. Run workspace service --apply.",
-            }
+            s.data = ""
+            clear_preview(mut s)
+            s.error = "Resident transport held: response discarded."
         }
         _ => (),
     }

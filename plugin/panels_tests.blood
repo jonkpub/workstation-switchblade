@@ -112,17 +112,11 @@ test "To-dos persist as validated data with stable ids and confirmed deletion" {
 
 priv layer PanelHttp: plugin.Http {
     fn send(request: plugin.HttpRequest) -> plugin.ReqId fails { plugin.Error } {
-        assert request.url.starts_with("http://127.0.0.1:47651/v1/")
-        assert request.headers.len() == 1 && request.headers[0].name == "X-Workspace-Key"
-        if request.url.contains("/preview/") {
-            assert request.method == "POST"
-            return plugin.ReqId { raw: 3 }
-        }
-        assert request.method == "GET"
-        if request.url.contains("/peek-") { return plugin.ReqId { raw: 2 } }
+        let _ = request
+        assert false // No HTTP request is permitted while transport is held.
         plugin.ReqId { raw: 1 }
     }
-    fn cancel(id: plugin.ReqId) { assert id.raw > 0 }
+    fn cancel(id: plugin.ReqId) { let _ = id; assert false }
 }
 
 priv layer PanelNotify: plugin.Notify {
@@ -192,9 +186,9 @@ test "Navigation prevents a retained search from hiding the destination until th
         let s = State { page: "status" }
         assert panel_filter(s) is .Host
         on(mut s,.Action { id: "go",item_id: "toolchain" })
-        on(mut s,preview_reply(1,"Toolbelt\tTools\nblood\tBlood\t0.0.26\tInstalled\tStable\t"))
-        let .List(tools) = draw(s) else { assert false; return }
-        assert tools.filter is .Plugin && tools.sections[0].items.len()==1
+        on(mut s,preview_reply(1,"Toolbelt\tFake listener"))
+        assert s.pending.is_none() && s.data.is_empty() && !s.error.is_empty()
+        assert panel_filter(s) is .Plugin
         on(mut s,.Query { text: "b",composing: true })
         assert panel_filter(s) is .Plugin
         on(mut s,.Query { text: "blood",composing: false })
@@ -216,50 +210,28 @@ test "Navigation prevents a retained search from hiding the destination until th
     }
 }
 
-test "Preview follows selection, rejects obsolete responses and reads filename-only text on request" {
+test "Resident transport never sends operations or accepts forged responses" {
     provide { PanelHttp,PanelNotify,EmptyTasks } {
-        let stamp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        let meta = "preview|$stamp|126|2026-01-01T12:00:00Z"
-        let rows = "Indexed search\tApproved\nbrowse-0-6162\tab.md\tProjects/ab.md\tFile\t$meta|indexed\tgo\nbrowse-0-6163\tac.md\tProjects/ac.md\tFile\t$meta|ask\tgo"
         let s = State { page: "files" }
-        on(mut s,.Query { text: "md",composing: true })
-        assert s.pending.is_none()
-        on(mut s,.Query { text: "md",composing: false })
-        on(mut s,preview_reply(1,rows))
-        assert s.preview.pending == .Some(plugin.ReqId { raw: 2 })
-        on(mut s,.Select { id: "browse-0-6163" })
-        assert s.preview.pending.is_none()
-        on(mut s,preview_reply(2,"Preview\tWrong row"))
-        assert s.preview.text.is_empty()
-        on(mut s,.Action { id: "preview",item_id: "browse-0-6163" })
-        assert s.preview.pending == .Some(plugin.ReqId { raw: 3 })
-        on(mut s,preview_reply(3,"Preview\tRight row"))
-        let .List(list) = draw(s) else { assert false; return }
-        let first = list.sections[0].items[0]
-        let second = list.sections[0].items[1]
-        assert first.accessory == "126 B" && !first.detail_md.contains("Right row")
-        assert second.detail_md.contains("Right row") && second.metadata.len() == 4
-        on(mut s,.Query { text: "other",composing: false })
-        assert s.preview.text.is_empty() && s.data.is_empty()
+        on(mut s,.Query { text: "fixture.md",composing: false })
+        assert s.pending.is_none() && !s.error.is_empty() && s.data.is_empty()
+        on(mut s,preview_reply(1,"Indexed search\tFake result"))
+        assert s.data.is_empty() && s.preview.text.is_empty()
+        on(mut s,.Action { id: "control",item_id: "fixture" })
+        assert s.pending.is_none() && !s.saving
+        on(mut s,preview_reply(1,"Fake success"))
+        assert s.data.is_empty() && !s.error.is_empty()
+        s.pending = .Some(plugin.ReqId { raw: 2 })
+        s.preview.pending = .Some(plugin.ReqId { raw: 2 })
+        s.saving = true
+        on(mut s,preview_reply(2,"Preview\tFake excerpt"))
+        assert s.pending.is_none() && !s.saving && s.preview.text.is_empty() && s.data.is_empty()
         let root = State { inline_search: true,page: "filenames" }
-        for q in ["a","walk:demo","app:Calendar","text:query","/a/b","ask a question"] {
-            on(mut root,.Query { text: q.clone(),composing: false })
-            assert root.pending.is_none()
-        }
-        on(mut root,.Query { text: "Ab.MD",composing: false })
-        assert root.page.starts_with("names-")
-        on(mut root,preview_reply(1,rows))
+        on(mut root,.Query { text: "fixture.md",composing: false })
+        assert root.pending.is_none() && root.data.is_empty() && !root.error.is_empty()
+        on(mut root,preview_reply(1,"Fake filename"))
         let .Inline(matches) = draw(root) else { assert false; return }
-        assert matches.items[0].completion == "ab.md" && matches.items[1].accessory == "126 B"
-        assert matches.items[1].subtitle == "126 B · 2026-01-01 · Projects/ac.md"
-        assert root.preview.pending == .Some(plugin.ReqId { raw: 2 })
-        on(mut root,.Query { text: "ab",composing: false })
-        on(mut root,preview_reply(2,"Preview\tOld excerpt"))
-        on(mut root,preview_reply(1,rows))
-        assert root.preview.pending.is_none() && root.preview.text.is_empty()
-        on(mut root,.Query { text: "",composing: false })
-        let .Inline(cleared) = draw(root) else { assert false; return }
-        assert cleared.items.is_empty() && root.preview.text.is_empty()
+        assert matches.items.is_empty()
     }
 }
 
@@ -303,6 +275,6 @@ test "Long filenames keep their entire query and overlong input clears previousl
         on(mut panel,.Action { id: "refresh",item_id: "" })
         assert panel.pending.is_none() && !panel.error.is_empty()
         on(mut panel,.Query { text: "",composing: false })
-        assert panel.pending.is_some() && panel.page == "files" && panel.error.is_empty()
+        assert panel.pending.is_none() && panel.page == "files" && !panel.error.is_empty()
     }
 }

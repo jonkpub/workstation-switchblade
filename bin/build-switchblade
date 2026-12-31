@@ -1,5 +1,5 @@
 #!/bin/zsh -f
-# Build a portable template once. Pair the local copy once at install time.
+# Build a static guest template; the resident transport remains held.
 emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
@@ -88,7 +88,6 @@ BASH
 fi
 mkdir "$stage/guest"
 cp plugin/*.blood "$stage/guest/"
-printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
 # Exercise the actual SDK view types with the same compiler and standard
 # library as the WASM build. Keep the project compiler and stores separate.
 mkdir -p "$stage/check/libs"
@@ -108,6 +107,10 @@ BASH
 bash "$sdk/scripts/build-plugin.sh" "$stage/guest"
 # Match the installed launcher to this build (including future stable tags).
 # A failed build must never bless a different or stale template.
+if LC_ALL=C grep -aFq -e 'DOTFILES_LOCAL_KEY_V1' -e '127.0.0.1:47651' "$stage/guest/plugin.wasm"; then
+  print -u2 'Legacy transport marker in guest; refuse publication.'
+  exit 1
+fi
 digest=$(switchblade_sha256 "$stage/guest/plugin.wasm")
 [[ ${#digest} == 64 ]]
 printf '%s %s %s\n' "$tag" "$revision" "$digest" > "$stage/sdk-version"

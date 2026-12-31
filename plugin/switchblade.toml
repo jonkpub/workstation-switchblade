@@ -10,7 +10,6 @@ wasm = "plugin.wasm"
 [capabilities]
 sensitive = true
 store = true
-http = ["http://127.0.0.1:47651"]
 notify = true
 
 [[commands]]
