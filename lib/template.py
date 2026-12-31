@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ("switchblade-sdk", "switchblade-template.wasm", "switchblade.toml")
@@ -25,12 +26,13 @@ def verify(paths=None):
     match = re.fullmatch(rb"(v\d+\.\d+\.\d+) [0-9a-f]{40} ([0-9a-f]{64})\n", receipt)
     if (not match or hashlib.sha256(module).hexdigest().encode() != match[2]
             or not module.startswith(b"\0asm\x01\0\0\0")
-            or module.count(b"DOTFILES_LOCAL_KEY_V1".ljust(64, b"~")) != 1
+            or b"DOTFILES_LOCAL_KEY_V1" in module or b"127.0.0.1:47651" in module
+            or b"X-Workspace-Key" in module
             or manifest != read(ROOT / "plugin/switchblade.toml")
-            or b'http = ["http://127.0.0.1:47651"]' not in manifest
+            or tomllib.loads(manifest.decode())["capabilities"].get("http")
             or manifest.count(b"[[widgets]]") != 6):
         sys.exit("Unpaired extension validation failed")
-    print("Verified unpaired module, manifest and SDK receipt:", match[1].decode())
+    print("Verified static no-HTTP module, manifest and SDK receipt:", match[1].decode())
     return dict(zip(FILES, (receipt, module, manifest)))
 
 

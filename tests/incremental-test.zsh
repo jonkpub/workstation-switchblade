@@ -64,7 +64,7 @@ set -eu
 echo plugin >> "$HOME/calls"
 test ! -e "$HOME/fail"
 printf '\0asm\1\0\0\0' > "$1/plugin.wasm"
-if test ! -e "$HOME/bad-module"; then cat "$1/pairing.blood" >> "$1/plugin.wasm"; fi
+if test -e "$HOME/bad-module"; then printf "DOTFILES_LOCAL_KEY_V1" >> "$1/plugin.wasm"; fi
 SH
 git init --template= -q
 publish() {

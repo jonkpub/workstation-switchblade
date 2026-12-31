@@ -20,8 +20,7 @@ priv fn filename_query(q: str) -> str {
     q.clone()
 }
 
-priv fn clear_preview(mut s: State) needs { plugin.Http } {
-    if s.preview.pending is .Some(old) { plugin.Http.cancel(old) }
+priv fn clear_preview(mut s: State) {
     s.preview = Preview {}
 }
 
@@ -50,7 +49,7 @@ priv fn preview_info(f: Vec<str>) -> Option<PreviewInfo> {
     .Some(PreviewInfo { key: "${fields[1]}-$rel",size: file_size(size),modified: fields[3].clone(),kind: kind })
 }
 
-priv fn show_preview(mut s: State,item: str,explicit: bool) needs { plugin.Http } {
+priv fn show_preview(mut s: State,item: str,explicit: bool) {
     if s.pending.is_some() || (!s.page.starts_with("find-") && !s.inline_search) { return }
     if !explicit && !item.is_empty() && item == s.preview.item { return }
     clear_preview(mut s)
@@ -71,12 +70,7 @@ priv fn show_preview(mut s: State,item: str,explicit: bool) needs { plugin.Http 
         }
         if meta.kind != "indexed" && (!explicit || meta.kind != "ask") { return }
         s.preview.item = f[0].clone()
-        let inspect = meta.kind == "ask"
-        let path = if inspect { "preview/${meta.key}" } else { "peek-${meta.key}" }
-        match try plugin.Http.send(api_request(path,inspect,3500)) {
-            .Ok(id) => s.preview.pending = .Some(id),
-            .Err(_) => s.preview.text = "Preview unavailable",
-        }
+        s.preview.text = "Resident transport held: preview unavailable"
         return
     }
 }

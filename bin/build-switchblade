@@ -151,7 +151,6 @@ fi
 if [[ $checks == yes ]]; then
   mkdir "$stage/guest"
   cp plugin/*.blood "$stage/guest/"
-  printf 'namespace dotfiles\npub fn local_key() -> str { "%s" }\n' DOTFILES_LOCAL_KEY_V1~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ > "$stage/guest/pairing.blood"
   # Test sources stay out of the WASM build.
   mkdir -p "$stage/check/libs"
   cp -R "$sdk/libs/plugin" "$stage/check/libs/"
