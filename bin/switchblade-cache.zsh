@@ -60,6 +60,22 @@ switchblade_sdk() {
   [[ $(git -C "$sdk" rev-parse HEAD) == "$revision" ]]
 }
 
+# Use the SDK's own pin independently of the provider. The provider holds
+# the tree lease and validates the complete std-store before and after use.
+switchblade_verify_shared() {
+  bash -euo pipefail -c '
+    ROOT=$1
+    source "$ROOT/scripts/toolchain.sh"
+    [[ $BLOOD == "$BLOOD_VERIFIED_COMPILER" &&
+       $BLOOD_TAG == "$BLOOD_VERIFIED_VERSION" &&
+       $BLOOD_MACOS_SHA256 =~ ^[0-9a-f]{64}$ &&
+       $BLOOD_MACOS_TAR_SHA256 == "$BLOOD_VERIFIED_ARCHIVE_SHA256" ]] || exit 1
+    ensure_std_store
+    [[ $BLOOD_STD_STORE == "${BLOOD%/*}/std-store" ]] || exit 1
+    [[ $(shasum -a 256 < "$BLOOD" | cut -d" " -f1) == "$BLOOD_MACOS_SHA256" ]]
+  ' _ "$1"
+}
+
 # The official installer checks the archive against the selected SDK's pin
 # on every extraction. Reuse the same unmodified tarball as the CLI builds.
 switchblade_compiler() {

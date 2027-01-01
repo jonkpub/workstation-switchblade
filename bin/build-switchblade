@@ -4,12 +4,13 @@ emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
 cd "${0:A:h:h}"
-mode=--plugin fresh=no selected= destination=
-usage() { print 'Usage: build-switchblade [--plugin|--linux-arm64] [--force] [--export ABSOLUTE_NEW_DIR]'; }
+mode=--plugin fresh=no selected= destination= leased=no
+usage() { print 'Usage: build-switchblade [--plugin|--linux-arm64] [--force] [--leased] [--export ABSOLUTE_NEW_DIR]'; }
 while (( $# )); do
   case $1 in
     --plugin|--linux-arm64) [[ -z $selected ]] || exit 2; selected=yes; mode=$1 ;;
     --force) fresh=yes ;;
+    --leased) [[ $leased == no ]] || exit 2; leased=yes ;;
     --export)
       [[ -z $destination && $# -gt 1 && $2 == /* && ! -e $2 && ! -L $2 && ${2:A} == "$2" ]] ||
         { usage >&2; exit 2; }
@@ -19,6 +20,20 @@ while (( $# )); do
   esac
   shift
 done
+if [[ $leased == yes ]]; then
+  # Explicit composition with workspace run and with-blood --verified.
+  # The environment selects inputs, never authenticates the compiler.
+  [[ $mode == --plugin && $OSTYPE == darwin* && $CPUTYPE == arm64 &&
+     ${WORKSPACE_LEASE:-} =~ '^lease-[0-9a-f]{32}$' &&
+     ${TMPDIR:-} == /*/scratch/$WORKSPACE_LEASE/work/tmp && ${TMPDIR:A} == "$TMPDIR" &&
+     ${BLOOD_DB:-} == "${TMPDIR:h}/db" && -d $BLOOD_DB && -O $BLOOD_DB && ! -L $BLOOD_DB &&
+     -O $TMPDIR && -d $TMPDIR && ${BLOOD_VERIFIED_COMPILER:-} == /*/blood &&
+     ${BLOOD_VERIFIED_COMPILER:A} == "$BLOOD_VERIFIED_COMPILER" &&
+     -f $BLOOD_VERIFIED_COMPILER && -x $BLOOD_VERIFIED_COMPILER &&
+     ${BLOOD_VERIFIED_VERSION:-} =~ '^[0-9]+\.[0-9]+\.[0-9]+$' &&
+     ${BLOOD_VERIFIED_ARCHIVE_SHA256:-} =~ '^[a-f0-9]{64}$' ]] ||
+    { print -u2 'Expected a leased Apple Silicon plugin build and verified compiler.'; exit 1; }
+fi
 if [[ $mode == --linux-arm64 && "$(uname -sm)" != (Linux\ aarch64|Linux\ arm64) ]]; then
   print -u2 'Build the Linux ARM64 launcher inside ARM64 Linux.'
   exit 1
@@ -46,7 +61,19 @@ for f in switchblade-{template.wasm,sdk,plugin.inputs,tests.inputs,linux-arm64,l
     (( (info[mode] & 8#7022) == 0 )) || { print -u2 "Unsafe permissions: .build/$f"; exit 1; }
   fi
 done
-stage="$(mktemp -d "$PWD/.build/switchblade.XXXXXXXX")"
+stage_root="$PWD/.build"
+if [[ $leased == yes ]]; then
+  # Preserve same-volume atomic output publication.
+  typeset -A temp_info db_info
+  zstat -H temp_info "$TMPDIR"
+  zstat -H db_info "$BLOOD_DB"
+  zstat -H info .build
+  (( ((temp_info[mode] | db_info[mode]) & 8#77) == 0 &&
+     temp_info[device] == info[device] && db_info[device] == info[device] )) ||
+    { print -u2 'Expected private scratch on the output volume.'; exit 1; }
+  stage_root=$TMPDIR
+fi
+stage="$(mktemp -d "$stage_root/switchblade.XXXXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 source bin/switchblade-release.zsh
 source bin/switchblade-cache.zsh
@@ -68,6 +95,9 @@ if ! command -v wasm-ld >/dev/null; then
   done
 fi
 compiler=$(switchblade_tools "${BLOOD_CC:-clang}" "${CC:-cc}")
+if [[ $leased == yes ]]; then
+  compiler+=" leased $BLOOD_VERIFIED_VERSION $BLOOD_VERIFIED_ARCHIVE_SHA256"
+fi
 base_key=$(switchblade_key "$tag $revision $(uname -sm) $compiler" \
   bin/build-switchblade bin/switchblade-{cache,release}.zsh) || exit 1
 setopt extendedglob
@@ -98,7 +128,11 @@ if [[ $checks == yes || $launcher == yes ]]; then
   switchblade_sdk || { print -u2 'SDK verification failed. Check the release and retry with --force.'; exit 1; }
   # Use only the SDK's resolution of a SHA-256-checked shared Blood installation.
   # When unavailable, its own installer verifies the release archive.
-  if ! bash -eu -c 'ROOT=$1; source "$ROOT/scripts/toolchain.sh"; [[ -x $BLOOD ]] && ensure_std_store' _ "$sdk"; then
+  if [[ $leased == yes ]]; then
+    export SWITCHBLADE_BLOOD=$BLOOD_VERIFIED_COMPILER
+    switchblade_verify_shared "$sdk" ||
+      { print -u2 'Shared compiler does not match the selected SDK; refusing installation.'; exit 1; }
+  elif ! bash -eu -c 'ROOT=$1; source "$ROOT/scripts/toolchain.sh"; [[ -x $BLOOD ]] && ensure_std_store' _ "$sdk"; then
     switchblade_compiler || { print -u2 'SDK compiler verification failed. Check the cache or retry with --force.'; exit 1; }
   fi
 fi
@@ -156,14 +190,19 @@ if [[ $checks == yes ]]; then
   cp -R "$sdk/libs/plugin" "$stage/check/libs/"
   cp -R "$stage/guest" "$stage/check/"
   rm "$stage/guest/"*_tests.blood
-  (cd "$stage/check" && bash -eu -s "$sdk" <<'BASH'
+  # Keep leased test history where the supervisor can preserve it even if
+  # a check fails. The SDK still uses its own temporary WASM build store.
+  test_db=.blood/store
+  if [[ $leased == yes ]]; then test_db=$BLOOD_DB; fi
+  (cd "$stage/check" && bash -eu -s "$sdk" "$test_db" <<'BASH'
 ROOT=$1
+db=$2
 source "$ROOT/scripts/toolchain.sh"
 ensure_std_store
 printf 'Workspace {\n    members: ["libs/plugin", "guest"]\n}\n' >workspace.blood
-"$BLOOD" --db .blood/store check
-"$BLOOD" --db .blood/store lint guest
-BLOOD_NO_VERDICT_CACHE=1 "$BLOOD" --db .blood/store test guest/*_tests.blood
+"$BLOOD" --db "$db" check
+"$BLOOD" --db "$db" lint guest
+BLOOD_NO_VERDICT_CACHE=1 "$BLOOD" --db "$db" test guest/*_tests.blood
 BASH
   )
   if [[ $plugin == yes ]]; then
