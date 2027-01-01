@@ -46,6 +46,37 @@ cache is `${XDG_CACHE_HOME:-$HOME/.cache}/jonkpub/blood`. Use `--force`
 after a failed cache check. Explicit SDK overrides, SDK test runs and CI
 also request a fresh build. A local override must match the upstream tag.
 
+## Leased plugin builds on Apple Silicon
+
+Use compatible checkouts of Workstation and Blood Toolchain, a verified
+local release archive, and its matching compiler and std-store. Resolve
+their absolute paths before entering the isolated home. For example,
+from the extension checkout:
+
+```sh
+"$workstation/bin/workspace" run --memory-mib 1536 --scratch-mib 1024 \
+  --isolated-home -- "$provider/bin/with-blood" --verified \
+  --version 0.0.28 --archive "$archives/blood-0.0.28-macos-arm64.tar.gz" \
+  --toolchain "$HOME/.blood/toolchains/v0.0.28" -- bin/build-switchblade --leased
+```
+
+Workstation admits and supervises the foreground job. The provider checks
+the full tree and holds the compiler lock. `--leased` consumes those
+inputs; the environment alone cannot authenticate a lease. On a rebuild
+the selected SDK must independently agree on compiler path, executable
+hash, archive digest, version and std-store. A mismatch stops the build
+without invoking the installer. Follow the SDK and provider pins if they
+change. A leased build still resolves the current stable release online.
+
+The temporary SDK checkout and guest checks use private job scratch on the
+output volume. Blood test reports go through the job's database so the
+supervisor can preserve them. The verified Git pack, local receipts and unpaired output
+remain in `.build`. Leased cache keys include the compiler release and
+archive digest. Interrupted jobs can leave an SDK checkout; keep unknown
+files for inspection. The launcher is cooperative and supplies no OS quota.
+To roll back, finish the job, reap with the matching Workstation kit and
+return to the ordinary plugin command. No pairing or service changes.
+
 ## Copy the extension to another machine
 
 ```sh

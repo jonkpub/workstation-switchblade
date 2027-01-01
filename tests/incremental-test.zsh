@@ -47,8 +47,22 @@ print 'Fixture SDK license' >LICENSE
 print 'gfx-rs/wgpu-native/releases/download/v1.2.3/wgpu-linux-x86_64-release.zip' >.github/workflows/release.yml
 print 'SWITCHBLADE_LINUX_TARGET="linux-x64"' >scripts/write-build-info.sh
 print 'linux-x64' >src/updater/updater_tests.blood
-print 'BLOOD="$ROOT/scripts/compiler"\nensure_std_store() { :; }' >scripts/toolchain.sh
-print '#!/bin/sh\ntest ! -e "$HOME/fail"' >scripts/compiler
+cat >scripts/toolchain.sh <<'SH'
+BLOOD=${SWITCHBLADE_BLOOD:-"$ROOT/scripts/compiler"}
+BLOOD_TAG=1.2.3
+BLOOD_MACOS_TAR_SHA256=$(printf '%064d' 0)
+BLOOD_MACOS_SHA256=$(shasum -a 256 < "$ROOT/scripts/compiler" | cut -d' ' -f1)
+ensure_std_store() { export BLOOD_STD_STORE="${BLOOD%/*}/std-store"; }
+SH
+print '#!/bin/sh\ntouch "$HOME/installer-called"\nexit 1' >scripts/install-toolchain.sh
+cat >scripts/compiler <<'SH'
+#!/bin/sh
+if test -n "${SWITCHBLADE_BLOOD:-}"; then
+  test "$2" = "$BLOOD_DB" || exit 1
+  if test "$3" = test; then echo report > "$BLOOD_DB/test-report"; fi
+fi
+test ! -e "$HOME/fail"
+SH
 chmod +x scripts/compiler
 cat >scripts/build-linux.sh <<'SH'
 set -eu
@@ -76,6 +90,42 @@ publish() {
 }
 publish 9.8.7
 cd ../repo
+if bin/build-switchblade --leased || bin/build-switchblade --leased --linux-arm64; then exit 1; fi
+if [[ $OSTYPE == darwin* && $CPUTYPE == arm64 ]]; then
+  (
+    # A separate output directory keeps the ordinary reuse tests cold.
+    mkdir -p "$scratch"/{leased,shared/std-store}
+    cp -R bin plugin lib tests LICENSE NOTICE.md "$scratch/leased/"
+    cd "$scratch/leased"
+    export WORKSPACE_LEASE=lease-00000000000000000000000000000000
+    export TMPDIR="$scratch/scratch/$WORKSPACE_LEASE/work/tmp"
+    export BLOOD_DB="${TMPDIR:h}/db"
+    export BLOOD_VERIFIED_COMPILER="$scratch/shared/blood" BLOOD_VERIFIED_VERSION=1.2.3
+    export BLOOD_VERIFIED_ARCHIVE_SHA256=$(printf '%064d' 0)
+    mkdir -p "$TMPDIR" "$BLOOD_DB"
+    cp "$scratch/source/scripts/compiler" "$BLOOD_VERIFIED_COMPILER"
+    : > "$HOME/calls"
+    bin/build-switchblade --leased
+    bin/build-switchblade --leased
+    [[ $(<"$HOME/calls") == plugin && ! -e $HOME/installer-called ]]
+    [[ $(<"$BLOOD_DB/test-report") == report ]]
+    if BLOOD_DB=$HOME bin/build-switchblade --leased; then exit 1; fi
+    cp .build/switchblade-sdk "$scratch/last-good"
+    if BLOOD_VERIFIED_VERSION=9.9.9 bin/build-switchblade --leased; then exit 1; fi
+    if BLOOD_VERIFIED_ARCHIVE_SHA256=$(printf '%064d' 1) bin/build-switchblade --leased; then exit 1; fi
+    chmod 755 "$TMPDIR"
+    if bin/build-switchblade --leased; then exit 1; fi
+    chmod 700 "$TMPDIR"
+    chmod 755 "$BLOOD_DB"
+    if bin/build-switchblade --leased; then exit 1; fi
+    chmod 700 "$BLOOD_DB"
+    print '# drift' >> "$BLOOD_VERIFIED_COMPILER"
+    if bin/build-switchblade --leased --force; then exit 1; fi
+    cmp .build/switchblade-sdk "$scratch/last-good"
+    [[ $(<"$HOME/calls") == plugin && ! -e $HOME/installer-called ]]
+    [[ -z "$(ls -A "$TMPDIR")" ]]
+  )
+fi
 check() {
   local want=$1
   shift
